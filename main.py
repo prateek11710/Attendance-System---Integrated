@@ -32,7 +32,7 @@ def main():
         print("Arduino connection failed.")
         return
 
-    camera = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
+    camera = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_MSMF)
 
     if not camera.isOpened():
         print("Camera could not be opened.")
