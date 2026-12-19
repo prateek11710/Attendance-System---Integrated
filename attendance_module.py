@@ -3,11 +3,13 @@ import cv2
 import pytesseract
 import re
 import sys
+import time
+import threading
 from pathlib import Path
 
-from config import TESSERACT_PATH, CAMERA_WIDTH, CAMERA_HEIGHT
+from config import TESSERACT_PATH
 
-# Access the original attendance database functions
+# Access original attendance database
 ATTENDANCE_DIR = Path(__file__).resolve().parent.parent / "AttendanceSystem"
 sys.path.insert(0, str(ATTENDANCE_DIR))
 
@@ -22,15 +24,73 @@ mark_attendance = database.mark_attendance
 class AttendanceScanner:
 
     def __init__(self):
+
         pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
+
         initialize_database()
+
+        self.scan_interval = 0.4
+        self.last_scan_time = 0
+
+        self.lock = threading.Lock()
+        self.scan_running = False
+        self.result_ready = False
+        self.result = None
+        self.student = None
+
         print("Attendance module initialized!")
+
+    def process_ocr(self, roi):
+
+        try:
+
+            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+
+            enlarged = cv2.resize(
+                gray,
+                None,
+                fx=5,
+                fy=5,
+                interpolation=cv2.INTER_CUBIC
+            )
+
+            ocr_config = (
+                "--psm 7 "
+                "-c tessedit_char_whitelist=0123456789"
+            )
+
+            text = pytesseract.image_to_string(
+                enlarged,
+                config=ocr_config
+            )
+
+            numbers = re.findall(r'\d+', text)
+
+            if not numbers:
+                return None, None
+
+            enrollment_no = numbers[0].lstrip("0")
+
+            if len(enrollment_no) != 4:
+                return None, None
+
+            return mark_attendance(enrollment_no)
+
+        except Exception as error:
+
+            print("OCR error:", error)
+            return None, None
+
+        finally:
+
+            with self.lock:
+                self.scan_running = False
 
     def scan(self, frame):
 
         height, width = frame.shape[:2]
 
-        # Match original ID scanner positioning
+        # ID card guide area
         box_width = int(width * 0.90)
         box_height = int(box_width / 1.6)
 
@@ -40,16 +100,18 @@ class AttendanceScanner:
 
         x1 = (width - box_width) // 2
         y1 = (height - box_height) // 2
+
         x2 = x1 + box_width
         y2 = y1 + box_height
 
         # Enrollment number region
         rx1 = x1 + int(box_width * 0.60)
         rx2 = x1 + int(box_width * 0.80)
+
         ry1 = y1 + int(box_height * 0.52)
         ry2 = y1 + int(box_height * 0.63)
 
-        # Draw card and scanning guides
+        # Draw guides
         cv2.rectangle(
             frame, (x1, y1), (x2, y2), (0, 255, 0), 2
         )
@@ -58,52 +120,50 @@ class AttendanceScanner:
             frame, (rx1, ry1), (rx2, ry2), (0, 255, 255), 2
         )
 
-        cv2.putText(
-            frame,
-            "ALIGN ID CARD - PRESS S TO SCAN",
-            (20, 35),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.7,
-            (0, 255, 0),
-            2
-        )
+        # Return completed OCR result
+        with self.lock:
 
-        # Process only when a scan is requested
-        roi = frame[ry1:ry2, rx1:rx2]
+            if self.result_ready:
 
-        if roi.size == 0:
-            return "INVALID_REGION", None
+                result = self.result
+                student = self.student
 
-        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+                self.result_ready = False
+                self.result = None
+                self.student = None
 
-        enlarged = cv2.resize(
-            gray,
-            None,
-            fx=5,
-            fy=5,
-            interpolation=cv2.INTER_CUBIC
-        )
+                return result, student
 
-        config = (
-            "--psm 7 "
-            "-c tessedit_char_whitelist=0123456789"
-        )
+            # Do not start another OCR task while one is running
+            if self.scan_running:
+                return None, None
 
-        text = pytesseract.image_to_string(
-            enlarged,
-            config=config
-        )
+            current_time = time.monotonic()
 
-        numbers = re.findall(r'\d+', text)
+            if current_time - self.last_scan_time < self.scan_interval:
+                return None, None
 
-        if not numbers:
-            return "NUMBER_NOT_DETECTED", None
+            roi = frame[ry1:ry2, rx1:rx2].copy()
 
-        enrollment_no = numbers[0].lstrip("0")
+            if roi.size == 0:
+                return None, None
 
-        if len(enrollment_no) != 4:
-            return "INVALID_NUMBER", enrollment_no
+            self.last_scan_time = current_time
+            self.scan_running = True
 
-        result, student = mark_attendance(enrollment_no)
+        # Run OCR independently of the camera display
+        def worker():
 
-        return result, student
+            result, student = self.process_ocr(roi)
+
+            with self.lock:
+                self.result = result
+                self.student = student
+                self.result_ready = True
+
+        threading.Thread(
+            target=worker,
+            daemon=True
+        ).start()
+
+        return None, None

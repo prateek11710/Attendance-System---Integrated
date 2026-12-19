@@ -7,7 +7,6 @@ from config import MODEL_PATH, CONFIDENCE_THRESHOLD
 
 
 class MaskDetector:
-
     def __init__(self):
         self.session = ort.InferenceSession(MODEL_PATH)
 
@@ -19,18 +18,24 @@ class MaskDetector:
         print("Mask detection model loaded successfully!")
 
     def detect(self, frame):
+        h, w, _ = frame.shape
 
-        # Match original live_mask_detector.py preprocessing
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        # Match the original v4 centred-square crop
+        side = min(h, w)
+        sx = (w - side) // 2
+        sy = (h - side) // 2
 
-        resized = cv2.resize(
-            rgb_frame,
+        crop = frame[sy:sy + side, sx:sx + side]
+
+        # Match original v4 preprocessing
+        rgb_96 = cv2.resize(
+            cv2.cvtColor(crop, cv2.COLOR_BGR2RGB),
             (96, 96),
             interpolation=cv2.INTER_AREA
         )
 
         input_tensor = np.expand_dims(
-            resized.astype(np.float32),
+            rgb_96.astype(np.float32) / 255.0,
             axis=0
         )
 
